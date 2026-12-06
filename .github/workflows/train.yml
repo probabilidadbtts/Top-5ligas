@@ -1,0 +1,67 @@
+name: Train 1X2 Model
+
+on:
+  workflow_dispatch:
+    inputs:
+      skip_ingest:
+        description: "Reusar caché existente (no llamar a la API)"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "0 3 * * 1"   # Lunes 03:00 UTC
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Restaurar caché de ingesta
+        uses: actions/cache/restore@v4
+        with:
+          path: data/cache
+          key: statsapi-cache-v1-${{ github.run_id }}
+          restore-keys: |
+            statsapi-cache-v1-
+
+      - name: Ingesta de datos
+        if: ${{ inputs.skip_ingest == false }}
+        env:
+          THESTATSAPI_KEY: ${{ secrets.THESTATSAPI_KEY }}
+          RATE_LIMIT_PER_MIN: "900"
+        run: python -m scripts.run_ingest
+
+      - name: Guardar caché de ingesta
+        if: always() && inputs.skip_ingest == false
+        uses: actions/cache/save@v4
+        with:
+          path: data/cache
+          key: statsapi-cache-v1-${{ github.run_id }}
+
+      - name: Entrenamiento
+        env:
+          THESTATSAPI_KEY: ${{ secrets.THESTATSAPI_KEY }}
+        run: python -m scripts.run_training
+
+      - name: Subir artefactos
+        uses: actions/upload-artifact@v4
+        with:
+          name: trained-models-${{ github.run_id }}
+          path: |
+            models/
+            data/processed/features.parquet
+          retention-days: 30
