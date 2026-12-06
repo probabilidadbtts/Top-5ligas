@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Optional
 
 import requests
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
+from requests.exceptions import HTTPError
 
 from config import BASE_URL, API_KEY, CACHE_DIR, RATE_LIMIT_PER_SEC
 
@@ -36,14 +37,22 @@ class RateLimiter:
                 self.tokens -= 1
 
 
+def _should_retry(exc: Exception) -> bool:
+    """Solo reintentar 5xx y 429; nunca 4xx permanentes (401/403/404)."""
+    if isinstance(exc, HTTPError) and exc.response is not None:
+        return exc.response.status_code >= 500 or exc.response.status_code == 429
+    return isinstance(exc, requests.RequestException)
+
+
 class StatsAPIClient:
     def __init__(self, base_url: str = BASE_URL, api_key: str = API_KEY, cache_dir: Path = CACHE_DIR):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.cache_dir = cache_dir
         self.session = requests.Session()
+        # Autenticación correcta: Bearer token
         self.session.headers.update({
-            "X-API-Key": api_key,
+            "Authorization": f"Bearer {api_key}",
             "Accept": "application/json",
             "User-Agent": "statsapi-ml/1.0",
         })
@@ -68,9 +77,9 @@ class StatsAPIClient:
         self._cache_path(path, params).write_text(json.dumps(data), encoding="utf-8")
 
     @retry(
-        stop=stop_after_attempt(5),
-        wait=wait_exponential(multiplier=1, min=1, max=30),
-        retry=retry_if_exception_type(requests.RequestException),
+        stop=stop_after_attempt(4),
+        wait=wait_exponential(multiplier=1, min=2, max=20),
+        retry=retry_if_exception(_should_retry),
     )
     def _request(self, path: str, params: dict) -> dict:
         self.rate_limiter.acquire()
