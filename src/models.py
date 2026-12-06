@@ -12,10 +12,11 @@ from config import SEED
 
 
 def get_log_reg():
+    """sklearn >= 1.5: multinomial es automático con lbfgs y 3+ clases."""
     return Pipeline([
         ("scaler", StandardScaler()),
         ("clf", CalibratedClassifierCV(
-            LogisticRegression(max_iter=3000, multi_class="multinomial", C=1.0, random_state=SEED),
+            LogisticRegression(max_iter=3000, C=1.0, random_state=SEED),
             cv=3, method="isotonic",
         )),
     ])
