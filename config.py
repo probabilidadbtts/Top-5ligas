@@ -1,10 +1,12 @@
 import os
 from pathlib import Path
 
-BASE_URL = "https://api.thestatsapi.com"
+# Base URL correcta según la documentación oficial
+BASE_URL = "https://api.thestatsapi.com/api"
+
 API_KEY = os.getenv("THESTATSAPI_KEY", "")
 
-# Scale plan: 1000 req/min. Use 85-90% as safety margin.
+# Scale plan: 1000 req/min → usamos 900 como margen de seguridad
 RATE_LIMIT_PER_MIN = int(os.getenv("RATE_LIMIT_PER_MIN", "900"))
 RATE_LIMIT_PER_SEC = RATE_LIMIT_PER_MIN / 60.0
 
