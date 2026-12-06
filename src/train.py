@@ -32,6 +32,9 @@ FEATURE_COLS = [
     "p_home_market", "p_draw_market", "p_away_market",
 ]
 
+MIN_VAL_SIZE = 400
+MIN_TEST_SIZE = 400
+
 
 def _load_raw() -> pd.DataFrame:
     enriched = RAW_DIR / "matches_enriched.json"
@@ -43,21 +46,51 @@ def _load_raw() -> pd.DataFrame:
     return build_dataframe(data)
 
 
+def _split_by_date(df: pd.DataFrame):
+    """Split temporal por fecha: 70 / 15 / 15. Garantiza val/test no triviales."""
+    df = df.sort_values("date").reset_index(drop=True).copy()
+    n = len(df)
+    if n < 500:
+        raise ValueError(f"Dataset demasiado pequeño ({n} filas). Necesitas más datos.")
+    i_val = int(n * 0.70)
+    i_test = int(n * 0.85)
+    train = df.iloc[:i_val].copy()
+    val = df.iloc[i_val:i_test].copy()
+    test = df.iloc[i_test:].copy()
+    return train, val, test
+
+
 def temporal_split(df: pd.DataFrame):
+    """Intenta split por temporada; si val/test son pequeños, cae a split por fecha."""
     df = df.copy()
     df["season_id"] = df["season_id"].fillna(df["date"].dt.year.astype(str))
+    df = df.sort_values("date").reset_index(drop=True)
     seasons = sorted(df["season_id"].unique())
-    if len(seasons) < 3:
-        logger.warning("Menos de 3 temporadas. Uso split aleatorio 80/10/10.")
-        from sklearn.model_selection import train_test_split
-        tr, te = train_test_split(df, test_size=0.2, random_state=42)
-        va, te = train_test_split(te, test_size=0.5, random_state=42)
-        return tr, va, te
-    test_s, val_s = seasons[-1], seasons[-2]
-    train = df[~df["season_id"].isin([test_s, val_s])].copy()
-    val = df[df["season_id"] == val_s].copy()
-    test = df[df["season_id"] == test_s].copy()
-    logger.info("Split | train=%d  val=%d  test=%d", len(train), len(val), len(test))
+
+    if len(seasons) < 4:
+        logger.warning("Menos de 4 temporadas detectadas. Uso split por fecha.")
+        train, val, test = _split_by_date(df)
+    else:
+        test_s, val_s = seasons[-1], seasons[-2]
+        train = df[~df["season_id"].isin([test_s, val_s])].copy()
+        val = df[df["season_id"] == val_s].copy()
+        test = df[df["season_id"] == test_s].copy()
+
+        if len(val) < MIN_VAL_SIZE or len(test) < MIN_TEST_SIZE:
+            logger.warning(
+                "Temporadas val/test demasiado pequeñas (val=%d, test=%d, mínimo %d/%d). "
+                "Uso split por fecha.",
+                len(val), len(test), MIN_VAL_SIZE, MIN_TEST_SIZE,
+            )
+            train, val, test = _split_by_date(df)
+        else:
+            logger.info("Split por temporada | test=%s  val=%s", test_s, val_s)
+
+    logger.info(
+        "Split final | train=%d  val=%d  test=%d  (rango: %s → %s)",
+        len(train), len(val), len(test),
+        df["date"].min().date(), df["date"].max().date(),
+    )
     return train, val, test
 
 
@@ -156,7 +189,10 @@ def train_all() -> list:
         results.append(base)
 
     logger.info("→ Ensemble (avg xgb+lgb+cat)")
-    ens = np.mean([models[m].predict_proba(X_te) for m in ("xgboost", "lightgbm", "catboost")], axis=0)
+    ens = np.mean(
+        [models[m].predict_proba(X_te) for m in ("xgboost", "lightgbm", "catboost")],
+        axis=0,
+    )
     results.append(evaluate("ensemble_avg", ens, y_te))
 
     with open(MODELS_DIR / "models.pkl", "wb") as f:
@@ -168,8 +204,10 @@ def train_all() -> list:
 
     logger.info("=== Resultados (test) ===")
     for r in sorted(results, key=lambda x: x["log_loss"]):
-        logger.info("%-28s log_loss=%.4f  acc=%.4f  brier=%.4f  n=%d",
-                    r["name"], r["log_loss"], r["accuracy"], r["brier"], r["n"])
+        logger.info(
+            "%-28s log_loss=%.4f  acc=%.4f  brier=%.4f  n=%d",
+            r["name"], r["log_loss"], r["accuracy"], r["brier"], r["n"],
+        )
     return results
 
 
